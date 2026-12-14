@@ -1009,6 +1009,8 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
             "transmission",
             "ior",
             "double_sided",
+            "texture",
+            "map",
             "faces",
             "tag",
         ],
@@ -3811,6 +3813,15 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("tag"))
                     .map(|v| v.as_str(&ctx))
                     .transpose()?;
+                let texture = kw
+                    .get("texture")
+                    .or_else(|| kw.get("map"))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?;
+                let base_color_tex = texture
+                    .map(|path| self.scene.load_texture(path))
+                    .transpose()
+                    .map_err(|e| format!("{ctx}: {e}"))?;
                 let mat = sculta_core::Material {
                     name: mname,
                     color: rgba,
@@ -3821,6 +3832,7 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    base_color_tex,
                     ..Default::default()
                 };
                 if (pos.len() == 1 || (pos.is_empty() && kw.contains_key("name")))

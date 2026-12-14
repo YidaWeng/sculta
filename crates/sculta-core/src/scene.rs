@@ -13,7 +13,7 @@ use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::{DisplayVolume, MeshInvariants};
 use crate::math::{Aabb, Vec3};
-use crate::mesh::{Pivot, PolyMesh};
+use crate::mesh::{Pivot, PolyMesh, Texture};
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
@@ -421,6 +421,61 @@ impl Scene {
             mesh.scale(Vec3::new(s, s, s));
         }
         Ok(mesh)
+    }
+
+    /// Load an image for a material. Images use the same in-memory assets and filesystem
+    /// rules as mesh imports (`--no-fs`, `--allow-import-dir` / `--root`), and stay bounded
+    /// by the import size budget. glTF 2.0 core allows PNG and JPEG.
+    pub fn load_texture(&self, path_or_key: &str) -> Result<Texture, String> {
+        let name = Path::new(path_or_key)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(path_or_key)
+            .to_string();
+        let data: std::borrow::Cow<'_, [u8]> = if let Some(bytes) = self.assets.get(path_or_key) {
+            std::borrow::Cow::Borrowed(bytes)
+        } else {
+            let path = self.resolve_import_path(path_or_key)?;
+            let len = std::fs::metadata(&path)
+                .map_err(|e| format!("cannot read texture '{path_or_key}': {e}"))?
+                .len();
+            if len > crate::import::MAX_IMPORT_BYTES as u64 {
+                return Err(format!(
+                    "texture '{path_or_key}' exceeds the {}-byte image budget",
+                    crate::import::MAX_IMPORT_BYTES
+                ));
+            }
+            std::borrow::Cow::Owned(
+                std::fs::read(&path)
+                    .map_err(|e| format!("cannot read texture '{path_or_key}': {e}"))?,
+            )
+        };
+        if data.len() > crate::import::MAX_IMPORT_BYTES {
+            return Err(format!(
+                "texture '{path_or_key}' exceeds the {}-byte image budget",
+                crate::import::MAX_IMPORT_BYTES
+            ));
+        }
+        let mime = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+            return Err(format!(
+                "texture '{path_or_key}' is WebP; use PNG or JPEG (glTF 2.0 core image formats)"
+            ));
+        } else {
+            return Err(format!(
+                "texture '{path_or_key}' is not PNG or JPEG (glTF 2.0 core image formats)"
+            ));
+        };
+        Ok(Texture {
+            name,
+            mime,
+            data: Arc::from(data.as_ref()),
+            sampler: [0; 4],
+        })
     }
 
     fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
