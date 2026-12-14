@@ -989,7 +989,10 @@ pub(crate) fn read_glb_geometry(
             if separate_parts {
                 vertex_count += pos_count;
                 if vertex_count > MAX_IMPORT_FACES * 3 {
-                    return Err("GLB scene exceeds total position budget".into());
+                    return Err(format!(
+                        "GLB scene exceeds max face budget ({MAX_IMPORT_FACES} faces): total POSITION vertex count ({vertex_count}) exceeds {} (3 vertices per triangle)",
+                        MAX_IMPORT_FACES * 3
+                    ));
                 }
             }
 
