@@ -154,6 +154,147 @@ fn tools_schema() -> Value {
     ])
 }
 
+/// Topics advertised as MCP resources. `spec_topic` also accepts `normals` as an alias for `uv`.
+const SPEC_RESOURCE_TOPICS: [&str; 6] = ["deform", "curves", "uv", "normals", "remesh", "scene"];
+
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": "2024-11-05",
+        "capabilities": { "tools": {}, "prompts": {}, "resources": {} },
+        "serverInfo": { "name": "sculta-mcp", "version": env!("CARGO_PKG_VERSION") }
+    })
+}
+
+/// Starter workflows exposed through MCP prompts. They add no tool-schema tokens; clients fetch
+/// one only when the user asks for it.
+fn prompts_list() -> Value {
+    json!({
+        "prompts": [
+            {
+                "name": "print-ready-part",
+                "title": "Prepare a part for 3D printing",
+                "description": "Lint, repair and export the current part with print-ready checks.",
+                "arguments": [{
+                    "name": "part",
+                    "description": "Part to prepare (default: the current scene).",
+                    "required": false
+                }]
+            },
+            {
+                "name": "visual-review",
+                "title": "Review a part from renders and lint",
+                "description": "Render the part, compare it with the intent, and refine it one change at a time.",
+                "arguments": [{
+                    "name": "part",
+                    "description": "Part to review (default: the current scene).",
+                    "required": false
+                }]
+            },
+            {
+                "name": "assembly-check",
+                "title": "Check an assembly for unintended contacts",
+                "description": "Inspect contacts, clearances and intersections before exporting a scene.",
+                "arguments": [{
+                    "name": "parts",
+                    "description": "Parts or assembly to check (default: the whole scene).",
+                    "required": false
+                }]
+            }
+        ]
+    })
+}
+
+fn prompt_get(name: &str, args: &Value) -> Result<Value, String> {
+    let part = args
+        .get("part")
+        .or_else(|| args.get("parts"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("the current scene");
+    let (description, text) = match name {
+        "print-ready-part" => (
+            "Prepare a part for 3D printing",
+            format!(
+                "Prepare {part} for printing in the current Sculta session.\n\n\
+                 1. Call inspect with {{\"lint\": true}} and read every finding.\n\
+                 2. Resolve INVALID_SOLID, THIN_WALL, FLOATING_SHELL and PART_INTERSECTION findings that are not intentional.\n\
+                 3. Work in millimetres with units(\"mm\") and leave a wall thickness appropriate for the process.\n\
+                 4. Export .3mf or .stl, then report V/F/WT/NM, the volume and any remaining lint findings.\n\n\
+                 Take tx({{\"action\": \"checkpoint\"}}) before destructive cleanup so you can roll back."
+            ),
+        ),
+        "visual-review" => (
+            "Review a part from renders and lint",
+            format!(
+                "Review {part} visually and with lint, then refine it one change at a time.\n\n\
+                 1. Render a quad PNG with export({{\"path\": \"review.png\", \"view\": \"quad\"}}).\n\
+                 2. Call inspect with {{\"lint\": true}}.\n\
+                 3. Compare the render with the intended shape: silhouette, proportions, holes, wall thickness and accidental intersections.\n\
+                 4. Make one geometry change, re-render, and stop when the render and lint agree."
+            ),
+        ),
+        "assembly-check" => (
+            "Check an assembly for unintended contacts",
+            format!(
+                "Check {part} for unintended contacts before exporting a scene.\n\n\
+                 1. Call inspect with {{\"lint\": true}} and list every PART_INTERSECTION, OVERLAPPING_SHELLS and contact finding.\n\
+                 2. For each intended pair, verify the gap with clearance(a, b) and, where needed, a section(part, z).\n\
+                 3. Treat unexpected intersections as errors; only keep overlaps the design intends.\n\
+                 4. Confirm the assembly is grounded, then export the scene."
+            ),
+        ),
+        other => return Err(format!("unknown prompt '{other}' (valid: print-ready-part, visual-review, assembly-check)")),
+    };
+    Ok(json!({
+        "description": description,
+        "messages": [{
+            "role": "user",
+            "content": { "type": "text", "text": text }
+        }]
+    }))
+}
+
+/// Progressive-disclosure resources: the short spec is always available, and detailed topics are
+/// read on demand. None of this is part of `tools/list`.
+fn resources_list() -> Value {
+    let mut resources = vec![json!({
+        "uri": "sculta://spec",
+        "name": "Sculta-Pipe quick reference",
+        "description": "Concise Sculta-Pipe syntax and operation reference.",
+        "mimeType": "text/plain"
+    })];
+    for topic in SPEC_RESOURCE_TOPICS {
+        resources.push(json!({
+            "uri": format!("sculta://spec/{topic}"),
+            "name": format!("Sculta-Pipe topic: {topic}"),
+            "description": format!("Detailed Sculta-Pipe reference for {topic}."),
+            "mimeType": "text/plain"
+        }));
+    }
+    json!({ "resources": resources })
+}
+
+fn resource_read(uri: &str) -> Result<Value, String> {
+    let text = if uri == "sculta://spec" {
+        SPEC_PIPE
+    } else if let Some(topic) = uri.strip_prefix("sculta://spec/") {
+        spec_topic(topic)
+            .map_err(|e| format!("{e}; valid: sculta://spec or sculta://spec/<topic>"))?
+    } else {
+        return Err(format!(
+            "unknown resource '{uri}' (valid: sculta://spec or sculta://spec/<topic>)"
+        ));
+    };
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": "text/plain",
+            "text": text
+        }]
+    }))
+}
+
 fn collect_eval_out_paths(args: &Value) -> Result<Vec<String>, String> {
     let Some(val) = args.get("out") else {
         return Ok(Vec::new());
@@ -835,11 +976,7 @@ fn main() {
             "initialize" => json!({
                 "jsonrpc": "2.0",
                 "id": id,
-                "result": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "sculta-mcp", "version": env!("CARGO_PKG_VERSION") }
-                }
+                "result": initialize_result()
             }),
             "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
             "tools/list" => json!({
@@ -847,6 +984,41 @@ fn main() {
                 "id": id,
                 "result": { "tools": tools_schema() }
             }),
+            "prompts/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": prompts_list()
+            }),
+            "prompts/get" => {
+                let params = req.get("params").cloned().unwrap_or(json!({}));
+                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                match prompt_get(name, &args) {
+                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    Err(message) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": message }
+                    }),
+                }
+            }
+            "resources/list" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": resources_list()
+            }),
+            "resources/read" => {
+                let params = req.get("params").cloned().unwrap_or(json!({}));
+                let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+                match resource_read(uri) {
+                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+                    Err(message) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": message }
+                    }),
+                }
+            }
             "tools/call" => {
                 let params = req.get("params").cloned().unwrap_or(json!({}));
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -2004,5 +2176,83 @@ p4 = cyl(0.5, 1, at=(12, 0, 0))";
         let mut r = reader(b"0123456789", 4);
         assert!(matches!(read(&mut r, 8), Frame::TooLong));
         assert!(matches!(read(&mut r, 8), Frame::Eof));
+    }
+
+    #[test]
+    fn initialize_advertises_prompts_and_resources_without_new_tools() {
+        let result = initialize_result();
+        let caps = &result["capabilities"];
+        assert!(caps["tools"].is_object(), "{caps}");
+        assert!(caps["prompts"].is_object(), "{caps}");
+        assert!(caps["resources"].is_object(), "{caps}");
+        assert_eq!(tools_schema().as_array().map(Vec::len), Some(4));
+    }
+
+    #[test]
+    fn prompts_are_listed_and_served_with_optional_arguments() {
+        let list = prompts_list();
+        let prompts = list["prompts"].as_array().expect("prompts array");
+        let names: Vec<&str> = prompts
+            .iter()
+            .map(|p| p["name"].as_str().expect("prompt name"))
+            .collect();
+        assert_eq!(
+            names,
+            ["print-ready-part", "visual-review", "assembly-check"]
+        );
+        for prompt in prompts {
+            assert!(prompt["title"].is_string(), "{prompt}");
+            assert!(prompt["description"].is_string(), "{prompt}");
+            assert!(prompt["arguments"].is_array(), "{prompt}");
+        }
+
+        for name in names {
+            let served = prompt_get(name, &json!({ "part": "lid" })).expect("prompt");
+            assert!(served["description"].is_string(), "{served}");
+            let text = served["messages"][0]["content"]["text"]
+                .as_str()
+                .expect("prompt text");
+            assert!(text.contains("lid"), "{name}: {text}");
+            assert_eq!(served["messages"][0]["role"], "user");
+        }
+        let fallback = prompt_get("visual-review", &json!({})).expect("default prompt");
+        assert!(fallback["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("the current scene"));
+        assert!(prompt_get("nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn resources_are_listed_and_read_on_demand() {
+        let list = resources_list();
+        let resources = list["resources"].as_array().expect("resources array");
+        assert!(resources.iter().any(|r| r["uri"] == "sculta://spec"));
+        for topic in SPEC_RESOURCE_TOPICS {
+            assert!(
+                resources
+                    .iter()
+                    .any(|r| r["uri"] == format!("sculta://spec/{topic}")),
+                "missing {topic}: {list}"
+            );
+        }
+
+        let spec = resource_read("sculta://spec").expect("spec");
+        assert_eq!(spec["contents"][0]["text"], SPEC_PIPE);
+        let uv = resource_read("sculta://spec/uv").expect("uv");
+        assert_eq!(uv["contents"][0]["text"], spec_topic("uv").unwrap());
+        assert!(resource_read("sculta://spec/nope").is_err());
+        assert!(resource_read("sculta://elsewhere").is_err());
+    }
+
+    #[test]
+    fn unknown_prompt_and_resource_errors_are_actionable() {
+        let prompt_err = prompt_get("nope", &json!({})).unwrap_err();
+        assert!(prompt_err.contains("print-ready-part"), "{prompt_err}");
+        let resource_err = resource_read("sculta://spec/nope").unwrap_err();
+        assert!(
+            resource_err.contains("valid: sculta://spec"),
+            "{resource_err}"
+        );
     }
 }

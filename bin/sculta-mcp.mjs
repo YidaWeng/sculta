@@ -90,6 +90,105 @@ function buildToolsSchema(specPipe) {
   ];
 }
 
+const SPEC_RESOURCE_TOPICS = ["deform", "curves", "uv", "normals", "remesh", "scene"];
+
+// Starter workflows exposed as MCP prompts. They add no tool-schema tokens: clients fetch one
+// only when the user asks for it.
+const PROMPTS = [
+  {
+    name: "print-ready-part",
+    title: "Prepare a part for 3D printing",
+    description: "Lint, repair and export the current part with print-ready checks.",
+    arguments: [{ name: "part", description: "Part to prepare (default: the current scene).", required: false }],
+  },
+  {
+    name: "visual-review",
+    title: "Review a part from renders and lint",
+    description: "Render the part, compare it with the intent, and refine it one change at a time.",
+    arguments: [{ name: "part", description: "Part to review (default: the current scene).", required: false }],
+  },
+  {
+    name: "assembly-check",
+    title: "Check an assembly for unintended contacts",
+    description: "Inspect contacts, clearances and intersections before exporting a scene.",
+    arguments: [{ name: "parts", description: "Parts or assembly to check (default: the whole scene).", required: false }],
+  },
+];
+
+function promptGet(name, args) {
+  const provided = typeof args.part === "string" ? args.part : typeof args.parts === "string" ? args.parts : "";
+  const part = provided.trim() || "the current scene";
+  let description;
+  let text;
+  if (name === "print-ready-part") {
+    description = "Prepare a part for 3D printing";
+    text =
+      `Prepare ${part} for printing in the current Sculta session.\n\n` +
+      `1. Call inspect with {"lint": true} and read every finding.\n` +
+      `2. Resolve INVALID_SOLID, THIN_WALL, FLOATING_SHELL and PART_INTERSECTION findings that are not intentional.\n` +
+      `3. Work in millimetres with units("mm") and leave a wall thickness appropriate for the process.\n` +
+      `4. Export .3mf or .stl, then report V/F/WT/NM, the volume and any remaining lint findings.\n\n` +
+      `Take tx({"action": "checkpoint"}) before destructive cleanup so you can roll back.`;
+  } else if (name === "visual-review") {
+    description = "Review a part from renders and lint";
+    text =
+      `Review ${part} visually and with lint, then refine it one change at a time.\n\n` +
+      `1. Render a quad PNG with export({"path": "review.png", "view": "quad"}).\n` +
+      `2. Call inspect with {"lint": true}.\n` +
+      `3. Compare the render with the intended shape: silhouette, proportions, holes, wall thickness and accidental intersections.\n` +
+      `4. Make one geometry change, re-render, and stop when the render and lint agree.`;
+  } else if (name === "assembly-check") {
+    description = "Check an assembly for unintended contacts";
+    text =
+      `Check ${part} for unintended contacts before exporting a scene.\n\n` +
+      `1. Call inspect with {"lint": true} and list every PART_INTERSECTION, OVERLAPPING_SHELLS and contact finding.\n` +
+      `2. For each intended pair, verify the gap with clearance(a, b) and, where needed, a section(part, z).\n` +
+      `3. Treat unexpected intersections as errors; only keep overlaps the design intends.\n` +
+      `4. Confirm the assembly is grounded, then export the scene.`;
+  } else {
+    return { error: `unknown prompt '${name}' (valid: print-ready-part, visual-review, assembly-check)` };
+  }
+  return {
+    description,
+    messages: [{ role: "user", content: { type: "text", text } }],
+  };
+}
+
+function resourcesList() {
+  return [
+    {
+      uri: "sculta://spec",
+      name: "Sculta-Pipe quick reference",
+      description: "Concise Sculta-Pipe syntax and operation reference.",
+      mimeType: "text/plain",
+    },
+    ...SPEC_RESOURCE_TOPICS.map((topic) => ({
+      uri: `sculta://spec/${topic}`,
+      name: `Sculta-Pipe topic: ${topic}`,
+      description: `Detailed Sculta-Pipe reference for ${topic}.`,
+      mimeType: "text/plain",
+    })),
+  ];
+}
+
+function resourceRead(engine, uri) {
+  let text;
+  if (uri === "sculta://spec") {
+    text = engine.spec({ dialect: "pipe", gbnf: false });
+  } else if (uri.startsWith("sculta://spec/")) {
+    try {
+      text = engine.specTopic(uri.slice("sculta://spec/".length));
+    } catch (err) {
+      return {
+        error: `${err instanceof Error ? err.message : String(err)}; valid: sculta://spec or sculta://spec/<topic>`,
+      };
+    }
+  } else {
+    return { error: `unknown resource '${uri}' (valid: sculta://spec or sculta://spec/<topic>)` };
+  }
+  return { contents: [{ uri, mimeType: "text/plain", text }] };
+}
+
 function parseRoots(argv, envRoot) {
   const roots = [];
   for (let i = 0; i < argv.length; i++) {
@@ -594,7 +693,7 @@ async function runServer() {
         id,
         result: {
           protocolVersion: "2024-11-05",
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, prompts: {}, resources: {} },
           serverInfo: { name: "sculta-mcp", version: VERSION },
         },
       });
@@ -652,6 +751,24 @@ async function runServer() {
           isError,
         },
       });
+    } else if (method === "prompts/list") {
+      send({ jsonrpc: "2.0", id, result: { prompts: PROMPTS } });
+    } else if (method === "prompts/get") {
+      const served = promptGet(req.params?.name ?? "", req.params?.arguments ?? {});
+      if (served.error) {
+        send({ jsonrpc: "2.0", id, error: { code: -32602, message: served.error } });
+      } else {
+        send({ jsonrpc: "2.0", id, result: served });
+      }
+    } else if (method === "resources/list") {
+      send({ jsonrpc: "2.0", id, result: { resources: resourcesList() } });
+    } else if (method === "resources/read") {
+      const served = resourceRead(engine, req.params?.uri ?? "");
+      if (served.error) {
+        send({ jsonrpc: "2.0", id, error: { code: -32602, message: served.error } });
+      } else {
+        send({ jsonrpc: "2.0", id, result: served });
+      }
     } else {
       send({
         jsonrpc: "2.0",

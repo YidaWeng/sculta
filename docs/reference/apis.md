@@ -9,7 +9,7 @@ Exact interface contracts verified against `wrong-nebula/sculta` `v0.4.7` (`crat
 - **Frame limit** (native server): a single request line larger than 16 MiB is rejected with JSON-RPC error `-32600`; the rest of the line is drained and the session stays usable.
 - **Protocol version**: `"2024-11-05"`.
 - **Server identity**: `{ "name": "sculta-mcp", "version": "0.4.7" }`.
-- **Supported methods**: `initialize`, `ping`, `tools/list`, `tools/call`.
+- **Supported methods**: `initialize`, `ping`, `tools/list`, `tools/call`, `prompts/list`, `prompts/get`, `resources/list`, `resources/read`.
 - **Token budget**: The contributor ceiling is fewer than 800 `o200k` tokens across all four tool definitions.
 - **File-access roots (opt-in)**: start either server with `--root DIR` (repeatable) or `SCULTA_MCP_ROOT=DIR[:DIR]` to confine `eval.out`, `export.path`/`paths`, and `load()`/`import()` files to those folders. Symlinks (including dangling links) are resolved and `..` is collapsed before the check; a request with any path outside the roots is refused whole, before anything is written. Without a root the servers keep their unrestricted behaviour. The native `sculta-mcp`, `sculta-print --mcp` and `sculta-cad --mcp` exit 2 when a root is blank, a `--root` has no folder, or a root is not an existing folder. Recommended whenever an agent can be steered by untrusted content.
 - **Relative paths** in native and npm `sculta-mcp` resolve from the launch folder if it is inside any configured root. When launched outside all configured roots, the server uses the first root for exports and imports. For example, `out: ["b.glb"]` writes `<first-root>/b.glb`.
@@ -26,6 +26,21 @@ Exact interface contracts verified against `wrong-nebula/sculta` `v0.4.7` (`crat
 | `export` | `{ path?: string, paths?: string[], part?: string, scene?: boolean, size?: integer, view?: "quad" \| "front" \| "back" \| "right" \| "left" \| "top" \| "iso" }` | Writes `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via local Blender bridge), or `.png` (`size` defaults to `512`). Provide `path` and/or a non-empty `paths` array; omitting both returns `ERR: missing 'path' or non-empty 'paths'`. Named `view` selects the PNG camera. When `scene: true`, exports or renders all named parts together. |
 
 Both servers reject unknown arguments and incorrect types before executing the tool. For example, `"scene": "true"` returns `ERR: 'scene' must be a boolean, got "true"`. Omit optional settings or pass `null` to use their defaults. For exports, choose either a named `part` or `scene: true`. A failed argument check leaves the scene and output files unchanged.
+
+### MCP prompts and resources
+
+Both servers advertise `prompts` and `resources` in `initialize` without adding anything to `tools/list` (the four-tool schema budget is unchanged). Prompts return short starter workflows; resources return the currently compiled language reference, so clients read only what they ask for.
+
+| Method | Params | Returns |
+| --- | --- | --- |
+| `prompts/list` | — | `{ prompts: [{ name, title, description, arguments }] }` |
+| `prompts/get` | `{ name, arguments?: { part?, parts? } }` | `{ description, messages: [{ role: "user", content: { type: "text", text } }] }` |
+| `resources/list` | — | `{ resources: [{ uri, name, description, mimeType }] }` |
+| `resources/read` | `{ uri }` | `{ contents: [{ uri, mimeType: "text/plain", text }] }` |
+
+Prompt names: `print-ready-part`, `visual-review`, `assembly-check`. The optional `part` / `parts` argument defaults to `"the current scene"`.
+
+Resource URIs: `sculta://spec` (the short Sculta-Pipe reference) and `sculta://spec/<topic>` for `deform`, `curves`, `uv`, `normals` (alias of `uv`), `remesh`, and `scene`. An unknown prompt, topic, or URI returns JSON-RPC error `-32602` with the valid names.
 
 ## JavaScript / TypeScript / Edge WASM API (`sculta`)
 

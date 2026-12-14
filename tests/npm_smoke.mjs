@@ -746,6 +746,11 @@ section(flange, 0.0)
     { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "eval", arguments: { code: "extra = box(1,1,1, at=(12,0,0))", out: [join(tmp, "bad.xyz")], scene: true } } },
     { jsonrpc: "2.0", id: 13, method: "tools/call", params: { name: "eval", arguments: { code: "tiny = box(0.012,0.01,0.008)", out: [join(tmp, "tiny.glb")] } } },
     { jsonrpc: "2.0", id: 14, method: "tools/call", params: { name: "export", arguments: { paths: [completedExport, failedExport, skippedExport] } } },
+    { jsonrpc: "2.0", id: 15, method: "prompts/list", params: {} },
+    { jsonrpc: "2.0", id: 16, method: "prompts/get", params: { name: "visual-review", arguments: { part: "lid" } } },
+    { jsonrpc: "2.0", id: 17, method: "resources/list", params: {} },
+    { jsonrpc: "2.0", id: 18, method: "resources/read", params: { uri: "sculta://spec/uv" } },
+    { jsonrpc: "2.0", id: 19, method: "resources/read", params: { uri: "sculta://nope" } },
   ];
   const mcpResponses = await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(ROOT, "bin", "sculta-mcp.mjs"), "--log", mcpLog], {
@@ -766,6 +771,27 @@ section(flange, 0.0)
 
   assert.equal(mcpResponses.length, requests.length);
   assert.equal(mcpResponses[1].result.tools.length, 4);
+  // Zero-token progressive disclosure: prompts and resources are advertised and served, but
+  // tools/list keeps exactly four tools.
+  assert.deepEqual(mcpResponses[0].result.capabilities, {
+    tools: {},
+    prompts: {},
+    resources: {},
+  });
+  const byId = (id) => mcpResponses.find((response) => response.id === id);
+  const promptList = byId(15).result.prompts;
+  assert.deepEqual(
+    promptList.map((p) => p.name),
+    ["print-ready-part", "visual-review", "assembly-check"]
+  );
+  assert.ok(byId(16).result.messages[0].content.text.includes("lid"));
+  const resourceList = byId(17).result.resources;
+  assert.ok(resourceList.some((r) => r.uri === "sculta://spec"));
+  assert.ok(resourceList.some((r) => r.uri === "sculta://spec/normals"));
+  assert.equal(byId(18).result.contents[0].uri, "sculta://spec/uv");
+  assert.ok(byId(18).result.contents[0].text.includes("LSCM"));
+  assert.equal(byId(19).error.code, -32602);
+  assert.ok(byId(19).error.message.includes("valid: sculta://spec"));
   assert.equal(mcpResponses[1].result.tools[0].inputSchema.properties.part.type, "string");
   const inspectTool = mcpResponses[1].result.tools.find((t) => t.name === "inspect");
   assert.ok(

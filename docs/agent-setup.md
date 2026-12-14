@@ -81,7 +81,7 @@ Prints `sculta <version>` and the `Sculta-Pipe` header.
 
 ## 4. Wire up the MCP server (if requested)
 
-Sculta's MCP server exposes **4 tools** (`eval`, `inspect`, `tx`, `export`) in under 800 tokens.
+Sculta's MCP server exposes **4 tools** (`eval`, `inspect`, `tx`, `export`) in under 800 tokens. It also advertises three starter prompts (`print-ready-part`, `visual-review`, `assembly-check`) and the compiled language spec as MCP resources (`sculta://spec` and `sculta://spec/<topic>`). Prompts and resources add no tool-schema tokens.
 
 Choose the command matching Step 3:
 - **Path A (npm WASM):** command `"npx"`, args `["-y", "-p", "sculta-3d", "sculta-mcp"]`
