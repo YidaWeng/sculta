@@ -33,6 +33,9 @@ cargo build --release
 ./target/release/sculta spec
 ./target/release/sculta spec --gbnf
 
+# Check an installation offline (version, platform, WASM bundle, Node/npm, SCULTA_MCP_ROOT)
+./target/release/sculta doctor
+
 # Evaluate a Sculta-Pipe script, verify watertightness, export .glb/.step/.3mf/.stl/.obj/.blend, render 4-view .png, draw .svg blueprint (add --scene for multi-part assemblies)
 ./target/release/sculta eval --strict --out part.glb --render preview.png --draw blueprint.svg script.sculta
 

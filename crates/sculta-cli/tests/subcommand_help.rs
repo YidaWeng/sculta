@@ -24,6 +24,7 @@ fn help_is_focused_and_precedes_input_validation() {
         (&["draw", "--help"], "draw", "--out"),
         (&["inspect", "missing.glb", "--help"], "inspect", "--no-yup"),
         (&["spec", "--help"], "spec", "--gbnf"),
+        (&["doctor", "--help"], "doctor", "--json"),
         (&["version", "--help"], "version", "-V"),
         (&["help", "eval"], "eval", "--no-fs"),
     ] {

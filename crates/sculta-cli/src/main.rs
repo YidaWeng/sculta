@@ -1,12 +1,13 @@
 //! sculta: Unix-composable headless 3D modeling CLI for AI agents.
 
+use sculta_core::fs_roots::{parse_roots_from, ROOT_ENV};
 use sculta_core::{LintOptions, LintProfile, MeshInvariants, Scene, Unit};
 use sculta_lang::{
     eval_script_typed, spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF,
 };
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command};
 
 mod camera;
 
@@ -41,6 +42,7 @@ fn command_usage(cmd: &str) -> Option<String> {
         ),
         "inspect" => "[--unit|-u m|cm|mm|um|in|ft] [--yup|--no-yup] [--json] <file.(glb|obj|stl)>".into(),
         "spec" => "[--dialect|-d pipe|compact] [--topic|-t TOPIC | TOPIC] [--gbnf]".into(),
+        "doctor" => "[--json]".into(),
         "version" => return Some("sculta version | sculta --version | sculta -V".into()),
         _ => return None,
     };
@@ -50,11 +52,13 @@ fn command_usage(cmd: &str) -> Option<String> {
 fn print_help() {
     let general_gap = LintOptions::for_profile(LintProfile::General).grazing_ratio;
     let mechanical_gap = LintOptions::for_profile(LintProfile::Mechanical).grazing_ratio;
-    let usage = ["eval", "lint", "render", "draw", "inspect", "spec", "version"]
-        .iter()
-        .filter_map(|cmd| command_usage(cmd))
-        .collect::<Vec<_>>()
-        .join("\n  ");
+    let usage = [
+        "eval", "lint", "render", "draw", "inspect", "spec", "doctor", "version",
+    ]
+    .iter()
+    .filter_map(|cmd| command_usage(cmd))
+    .collect::<Vec<_>>()
+    .join("\n  ");
     write_stdout_line(&format!(
         "sculta {VERSION} — pure-Rust headless 3D polyhedral modeling engine for AI agents\n\n\
          USAGE:\n  {usage}\n  sculta help [subcommand]\n  sculta --help\n\n\
@@ -118,6 +122,128 @@ fn unknown_command(cmd: &str) -> ! {
         eprintln!("ERR: unknown subcommand '{cmd}'. Run `sculta --help`.");
     }
     process::exit(2);
+}
+
+/// Run `tool --version`, returning a one-line result or a short reason it is unavailable.
+fn tool_version(tool: &str) -> Result<String, String> {
+    let output = Command::new(tool)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("not found ({e})"))?;
+    if !output.status.success() {
+        return Err(format!("exited with {}", output.status));
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if version.is_empty() {
+        Err("printed no version".into())
+    } else {
+        Ok(version)
+    }
+}
+
+/// Candidate WASM bundle locations: next to the executable (npm package layout) and in the
+/// current directory (source checkout).
+fn wasm_bundle() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        candidates.push(dir.join("wasm/sculta.wasm"));
+        candidates.push(dir.join("sculta.wasm"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("wasm/sculta.wasm"));
+        candidates.push(cwd.join("sculta.wasm"));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Offline self-check for native installs. Optional tools (Node, npm, the WASM bundle) are
+/// informational; only configuration errors such as a bad `SCULTA_MCP_ROOT` fail.
+fn doctor(as_json: bool) -> ! {
+    let mut checks: Vec<(&str, &str, String)> = vec![(
+        "cli",
+        "ok",
+        format!(
+            "sculta {VERSION} ({} {})",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+    )];
+
+    match wasm_bundle() {
+        Some(path) => checks.push(("wasm", "ok", path.display().to_string())),
+        None => checks.push((
+            "wasm",
+            "info",
+            "wasm/sculta.wasm not found (only the npm/WASM CLI needs it)".into(),
+        )),
+    }
+
+    for (name, tool) in [
+        ("node", "node"),
+        ("npm", if cfg!(windows) { "npm.cmd" } else { "npm" }),
+    ] {
+        match tool_version(tool) {
+            Ok(version) => checks.push((name, "ok", version)),
+            Err(reason) => checks.push((
+                name,
+                "info",
+                format!("{reason} (only the npm/WASM CLI needs it)"),
+            )),
+        }
+    }
+
+    let root_env = std::env::var(ROOT_ENV).ok();
+    match parse_roots_from(std::iter::empty::<&str>(), root_env) {
+        Err(e) => checks.push(("mcp-root", "error", e)),
+        Ok(roots) if roots.is_empty() => checks.push((
+            "mcp-root",
+            "ok",
+            "unrestricted (SCULTA_MCP_ROOT is not set)".into(),
+        )),
+        Ok(roots) => checks.push((
+            "mcp-root",
+            "ok",
+            roots
+                .iter()
+                .map(|root| root.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        )),
+    }
+
+    let ok = checks.iter().all(|(_, status, _)| *status != "error");
+    if as_json {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(name, status, detail)| {
+                serde_json::json!({ "name": name, "status": status, "detail": detail })
+            })
+            .collect();
+        let report = serde_json::json!({
+            "ok": ok,
+            "version": VERSION,
+            "platform": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
+            "checks": checks,
+        });
+        write_stdout_line(&report.to_string());
+    } else {
+        let mut text = format!("sculta {VERSION} doctor\n");
+        for (name, status, detail) in &checks {
+            text.push_str(&format!(
+                "{:<6}{:<10}{detail}\n",
+                status.to_uppercase(),
+                name
+            ));
+        }
+        if ok {
+            text.push_str("\nNo errors. Optional checks are informational.");
+        }
+        write_stdout_line(&text);
+    }
+    process::exit(if ok { 0 } else { 1 });
 }
 
 fn main() {
@@ -332,6 +458,21 @@ fn main() {
                 }
             }
             return;
+        }
+        "doctor" => {
+            let mut as_json = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--json" => as_json = true,
+                    other => {
+                        eprintln!(
+                            "ERR: unknown flag '{other}' for `sculta doctor`. Run `sculta doctor --help`."
+                        );
+                        process::exit(2);
+                    }
+                }
+            }
+            doctor(as_json);
         }
         "eval" | "lint" | "render" | "draw" => {}
         other => unknown_command(other),

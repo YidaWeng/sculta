@@ -38,6 +38,7 @@ sculta spec                                       # Print ~485-token core langua
 sculta spec --topic deform                        # Load advanced topic: deform | curves | uv | remesh | scene
 sculta spec --gbnf                                # Print GBNF grammar for constrained decoding
 sculta lint --json script.sculta                   # Deterministic Layer A lint + contact graph
+sculta doctor                                      # Offline install self-check (--json for machines)
 
 # Multi-part export/render: ALWAYS pass --scene to include ALL named parts!
 # (Omitting --scene exports ONLY the last-modified part.)

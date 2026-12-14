@@ -14,6 +14,7 @@ Sculta ships two command-line executables backed by the same `sculta-lang` and `
 | `render` | Yes | Yes | Evaluate a script and render a software PNG preview (`--out preview.png` required; pass `--scene` for all parts). |
 | `draw` | Yes | Yes | Evaluate a script and generate a 3-view orthographic SVG blueprint (`--out blueprint.svg` required; pass `--scene` for all parts). |
 | `inspect` | Yes | No | Inspect invariants and features of a mesh file. |
+| `doctor` | Yes | No | Offline install self-check: version, platform, WASM bundle, Node/npm, and `SCULTA_MCP_ROOT`. `--json` for machine-readable output. |
 | `spec` | Yes | Yes | Print the compiled `Sculta-Pipe` or `Sculta-DSL` specification, a progressive `--topic` spec, or the `--gbnf` grammar. |
 | `mcp` | Separate binary (`sculta-mcp`) | Yes (`sculta mcp` / `sculta-mcp`) | Start the stdio JSON-RPC 2.0 MCP server. |
 | `version` / `--version` / `-V` | Yes | Yes | Print the CLI version string (`sculta 0.4.7`). |
@@ -68,12 +69,23 @@ The default `quad` shows front, right, top and isometric views. When a projected
 
 - Both CLIs: `spec [--dialect pipe|compact] [--topic <deform|curves|uv|normals|remesh|scene>] [--gbnf]` (also accepts topic as a positional argument, e.g. `sculta spec deform`).
 
+## `doctor`
+
+Native only: `sculta doctor [--json]` checks an installation without network access.
+
+- Always reports the CLI version, OS and architecture.
+- Reports the WASM bundle (`wasm/sculta.wasm` next to the executable or in the current directory), Node and npm when present. These are informational: the native CLI does not need them.
+- Validates `SCULTA_MCP_ROOT` with the same parser the MCP servers use. An invalid root is an error and exits `1`.
+
+Text output uses `OK`, `INFO` and `ERROR` statuses. `--json` emits
+`{"ok":bool,"version":str,"platform":{"os":str,"arch":str},"checks":[{"name":str,"status":str,"detail":str}]}`.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | `0` | Evaluation and all requested exports/renders succeeded. |
-| `1` | Script syntax/evaluation error, export error, or file I/O error. |
+| `1` | Script syntax/evaluation error, export error, file I/O error, or a `sculta doctor` configuration error. |
 | `2` | Invalid CLI argument, missing required flag value, or unknown subcommand. |
 | `3` | Strict manifold/invariant check failed (`--strict` auto-rollback or `obs.ok == false`, e.g. `WT!=ok`, `NM>0`, self-intersection). |
 
